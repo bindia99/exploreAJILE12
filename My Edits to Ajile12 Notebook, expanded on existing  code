@@ -1,0 +1,320 @@
+# Subject and session number for loading dataThese parameters can be adjusted to analyze other electrodes, frequency bands, behavior types, participants, sessions, etc.
+# Example:
+# Select data from participant 1, session 3 only during times that the participant was eating.
+# ECoG data will be converted to spectral power in the gamma band (80-100 Hz) for electrode 7, which is located over the motor cortex.
+# We will also look at the vertical velocity of the right wrist.
+
+
+sbj, session = 1, 3  # participant 1, session 3
+behavior_type = 'Eat' # only analyze data during eating
+neural_freq_range = [80, 100]  # Frequency band of interest in Hz
+ecog_ch_num = 7 # electrode number over motor cortex
+keypoint_of_interest = 'R_Wrist' # right wrist movement
+pose_direction = 'vertical'  # 'vertical' or 'horizontal'
+
+# get coarse labels from NWB file
+min_len = 100  # (sec) only keep times when the given label appears for longer than this amount of time at once
+
+coarse_labels = nwbfile.intervals['epochs'].to_dataframe()
+coarse_labels = coarse_labels[coarse_labels['labels'].str.contains(behavior_type)]
+coarse_labels['diff'] = coarse_labels['stop_time'] - coarse_labels['start_time']
+coarse_labels = coarse_labels[coarse_labels['diff'] > min_len]
+coarse_labels.reset_index(inplace=True, drop=True)
+
+# Print the coarse labels as a table
+coarse_labels
+
+Get the reaches during a behaviour
+
+# Load the 'reaches' data from the NWB file
+
+reaches = nwbfile.intervals['reaches'].to_dataframe()
+
+
+# Find reach intervals that fall within any of the eat intervals
+reaches_during_eat_list = [] # Use a list to store overlapping rows
+
+
+# Iterate through coarse_labels using iterrows
+for eat_index, eat_row in coarse_labels.iterrows():
+    eat_start = eat_row['start_time']
+    eat_stop = eat_row['stop_time']
+
+    # Iterate through reaches using iterrows
+    for reach_index, reach_row in reaches.iterrows():
+        reach_start = reach_row['start_time']
+        reach_stop = reach_row['stop_time']
+
+
+        if max(eat_start, reach_start) < min(eat_stop, reach_stop):
+             # Append the entire row for the overlapping reach
+             reaches_during_eat_list.append(reach_row)
+
+
+reaches_during_eat_df = pd.DataFrame(reaches_during_eat_list)
+reaches_during_eat_df.reset_index(inplace=True, drop=True)
+display(reaches_during_eat_df)
+
+
+Get the pose data for reach events, all coords and time points
+
+reaches = nwbfile.intervals['reaches'].to_dataframe()
+keypoints = list(nwbfile.processing['behavior'].data_interfaces['Position'].spatial_series.keys())
+assert keypoint_of_interest in keypoints
+assert pose_direction in ['vertical', 'horizontal']
+keypoint_series = nwbfile.processing['behavior'].data_interfaces['Position'].spatial_series[keypoint_of_interest]
+sampling_rate_keypoint = keypoint_series.rate  # Hz
+time_step= 1/sampling_rate_keypoint
+reach_pose_coords = []
+reach_time_series = []
+for i in range(reaches.shape[0]):
+    start_t = int(reaches.loc[i, 'start_time']*sampling_rate_keypoint)
+    end_t = int(reaches.loc[i, 'stop_time']*sampling_rate_keypoint)
+    pose_reach = keypoint_series.data[start_t:end_t, 0:2]
+    reach_pose_coords.append(pose_reach)
+
+
+    num_points = pose_reach.shape[0]
+    relative_time_within_reach = np.arange(num_points) / sampling_rate_keypoint
+    absolute_time_series_curr_reach = reaches.loc[i, 'start_time'] + relative_time_within_reach
+    reach_time_series.append(absolute_time_series_curr_reach)
+
+
+
+
+
+print( reach_time_series[0])
+print(reach_pose_coords[0])
+
+
+
+print(len(reach_pose_coords))
+
+Load the Ecog data a 0.5ms window before each reach event
+
+filter_order = 4  # order of butterworth filter used to bandpass filter the ECoG data
+
+neural_data = nwbfile.acquisition['ElectricalSeries'].data
+sampling_rate = nwbfile.acquisition['ElectricalSeries'].rate  # (Hz) ECoG sampling rate
+neural_Ecog = []
+neural_Ecog_time_series = []
+time_step_ecog = 1 / sampling_rate
+window_size = 0.5 # 500ms window prior to the reach event
+for i in range(reaches.shape[0]):
+
+    #Get the ECog data for the reach i 0.5ms before start time till the end of the reach
+    window_stop_time = reaches_time.loc[i,'stop_time']
+    window_start_time = reaches.loc[i,'start_time']-window_size
+
+    start_t = int(window_start_time*sampling_rate)
+    end_t = int(window_stop_time*sampling_rate)
+
+    # Load data snippet
+    neur_data_curr = neural_data[start_t:end_t, ecog_ch_num]
+
+    # Bandpass filter
+    sos = butter(filter_order, neural_freq_range, btype='bandpass', output='sos', fs=sampling_rate)
+    neur_data_filtered = sosfiltfilt(sos, neur_data_curr)
+
+
+    # Append to ECog array
+    neural_Ecog.append(neur_data_filtered)
+
+    # calculate time series data for Ecog for reach i
+    num_points_ecog = neur_data_filtered.shape[0]
+    relative_time_within_reach_ecog = np.arange(num_points_ecog) * time_step_ecog
+    absolute_time_series_curr_reach_ecog = window_start_time + relative_time_within_reach_ecog
+
+    #Append to Ecog time series array
+    neural_Ecog_time_series.append(absolute_time_series_curr_reach_ecog)
+
+
+#Print to test if size aligns
+print(reaches.shape[0])
+print(len(neural_Ecog[0]))
+print(len(neural_Ecog_time_series[0]))
+
+
+filter_order = 4  # order of butterworth filter used to bandpass filter the ECoG data
+
+neural_data = nwbfile.acquisition['ElectricalSeries'].data
+sampling_rate = nwbfile.acquisition['ElectricalSeries'].rate  # (Hz) ECoG sampling rate
+
+neural_Ecog_W = []
+neural_Ecog_time_series_W = []
+time_step_ecog = 1 / sampling_rate
+window_size = 0.5 # 500ms window prior to the reach event
+for i in range(reach_time_series.shape[0]):
+      neural = []
+      time= []
+     reach_curr= reach_time_series[i]
+    for j in range(len(reach_curr)):
+      #Get the ECog data for the reach i 0.5ms before start time till the end of the reach
+      window_start_time = reach_curr[j]-window_size
+      window_stop_time = reach_curr[j+1]
+
+      start_t = int(window_start_time*sampling_rate)
+      end_t = int(window_stop_time*sampling_rate)
+
+      # Load data snippet
+      neur_data_curr = neural_data[start_t:end_t, ecog_ch_num]
+
+      # Bandpass filter
+      sos = butter(filter_order, neural_freq_range, btype='bandpass', output='sos', fs=sampling_rate)
+      neur_data_filtered = sosfiltfilt(sos, neur_data_curr)
+
+
+      # Append to ECog array
+      neural.append(neur_data_filtered)
+
+      # calculate time series data for Ecog for reach i
+      num_points_ecog = neur_data_filtered.shape[0]
+      relative_time_within_reach_ecog = np.arange(num_points_ecog) * time_step_ecog
+      absolute_time_series_curr_reach_ecog = window_start_time + relative_time_within_reach_ecog
+
+      #Append to Ecog time series array
+      time.append(absolute_time_series_curr_reach_ecog)
+
+neural_Ecog.append(neural)
+neural_Ecog_time_series.append(time)
+
+#Print to test if size aligns
+print(reaches.shape[0])
+print(len(neural_Ecog_W))
+print(len(neural_Ecog_time_series_W))
+
+Align the neural data to x coordinates
+
+
+assert len(neural_Ecog) == len(reach_pose_coords)
+measures_all = []
+print(reach_pose_coords)
+for i in range(1):
+    # Neural power for the given chunk
+    neur_curr = neural_Ecog[i]
+    l_neur = len(neur_curr)
+
+    # Pose x coords for the given chunk
+    reach= reach_pose_coords[i]
+    reach_curr = reach[:,1]
+    print(reach[:,1])
+    l_reach = len(reach_curr)
+
+    # Downsample neural data to match pose data
+    inds_split = np.array_split(np.arange(l_neur), l_reach)
+    for j, inds in enumerate(inds_split):
+        mean_neur_chunk = neur_curr[inds].mean()
+        measures_all.append([neur_curr[inds].mean(), reach_curr[j]])
+
+# Combine neural/pose data into a dataframe
+df_measures_all = pd.DataFrame(np.asarray(measures_all), columns=['Mean Pre-Reach ECoG Feature', 'X coord(pixels)'])
+
+# Remove any NaN's
+df_measures_all.dropna(inplace=True)
+
+Perform robust linear regression to quantify any linear relationships
+
+X = df_measures_all['Mean Pre-Reach ECoG Feature']
+Y = df_measures_all['X coord(pixels)']
+
+X = sm.add_constant(X)
+rlm_model = sm.RLM(Y, X, M=sm.robust.norms.HuberT())
+rlm_results = rlm_model.fit()
+rlm_results.summary()
+
+Align the neural data to y coordinates
+
+assert len(neural_Ecog) == len(reach_pose_coords)
+measures_all = []
+for i in range(len(neural_power)):
+    # Neural power for the given chunk
+    neur_curr = neural_Ecog[i]
+    l_neur = len(neur_curr)
+
+    # Pose y coords for the given chunk
+    reach= reach_pose_coords[i]
+    reach_curr = reach[0,:]
+    l_reach = len(reach_curr)
+
+    # Downsample neural data to match pose data
+    inds_split = np.array_split(np.arange(l_neur), l_reach)
+    for j, inds in enumerate(inds_split):
+        mean_neur_chunk = neur_curr[inds].mean()
+        measures_all.append([neur_curr[inds].mean(), reach_curr[j]])
+
+
+# Combine neural/pose data into a dataframe
+df_measures_all = pd.DataFrame(np.asarray(measures_all), columns=['Mean Pre-Reach ECoG Feature', 'Y coord(pixels)'])
+
+# Remove any NaN's
+df_measures_all.dropna(inplace=True)
+
+
+
+Perform robust linear regression to quantify any linear relationships
+
+X = df_measures_all['Y coord(pixels)']
+Y = df_measures_all['Mean Pre-Reach ECoG Feature']
+
+X = sm.add_constant(X)
+rlm_model = sm.RLM(Y, X, M=sm.robust.norms.HuberT())
+rlm_results = rlm_model.fit()
+rlm_results.summary()
+
+print graphs of x and y movement over time and ecog window 
+import matplotlib.pyplot as plt
+import numpy as np
+
+# Assuming 'reach_pose_time_series_list' and 'reach_time_series_list' are available
+
+for i in range(10):
+
+  # Get the pose time series (x, y) and the corresponding time series for the reach event
+  first_reach_pose_ts = reach_pose_coords[i]
+  first_reach_time_ts = reach_time_series[i]
+
+  # Ensure the number of time points matches the number of pose points
+  if len(first_reach_time_ts) == first_reach_pose_ts.shape[0]:
+        # Create a figure with two subplots
+        fig, axes = plt.subplots(1, 2, figsize=(12, 4))
+
+        # Plot X position over time on the first subplot
+        axes[0].plot(first_reach_time_ts, first_reach_pose_ts[:, 0])
+        axes[0].set_xlabel('Time (s)')
+        axes[0].set_ylabel('X Position (pixels)')
+        axes[0].set_title('X Position over Time')
+        axes[0].grid(True)
+
+        # Plot Y position over time on the second subplot
+        axes[1].plot(first_reach_time_ts, first_reach_pose_ts[:, 1])
+        axes[1].set_xlabel('Time (s)')
+        axes[1].set_ylabel('Y Position (pixels)')
+        axes[1].set_title('Y Position over Time')
+        axes[1].grid(True)
+
+
+
+
+        fig.suptitle(f'Position over Time for Reach Event {i+1}', y=1.02) # y adjusts title position
+        plt.tight_layout() # Adjust layout to prevent titles/labels overlapping
+
+        plt.show()
+  else:
+      print(f" Number of time points and pose points for the {i+1} reach do not match.")
+
+  # plot Ecog data over time for reach i
+  plt.figure(figsize=(10, 4))
+  plt.plot(neural_Ecog_time_series[i], neural_Ecog[i])
+  plt.xlabel('Time (s)')
+  plt.ylabel('Ecog')
+  plt.title(f'ECoG window starting 0.5ms earlier for reach {i+1}')
+  plt.grid(True)
+  plt.show()
+
+
+
+
+
+
+
+
